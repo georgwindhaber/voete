@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vue WebSocket Chat</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Vue 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <style>
+      /* Custom scrollbar for nicer look */
+      .chat-scroll::-webkit-scrollbar {
+        width: 6px;
+      }
+      .chat-scroll::-webkit-scrollbar-track {
+        background: #f1f1f1;
+      }
+      .chat-scroll::-webkit-scrollbar-thumb {
+        background: #d1d5db;
+        border-radius: 3px;
+      }
+      .chat-scroll::-webkit-scrollbar-thumb:hover {
+        background: #9ca3af;
+      }
+    </style>
+  </head>
+  <body class="bg-gray-100 h-screen flex items-center justify-center font-sans">
+    <div
+      id="app"
+      class="w-full max-w-md h-full md:h-[80vh] bg-white shadow-xl rounded-lg flex flex-col overflow-hidden"
+    >
+      <!-- Header -->
+      <header
+        class="bg-indigo-600 text-white p-4 flex justify-between items-center shrink-0"
+      >
+        <h1 class="font-bold text-lg">Chat Room</h1>
+        <div class="flex items-center text-xs gap-2">
+          <span class="relative flex h-3 w-3">
+            <span
+              v-if="connected"
+              class="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"
+            ></span>
+            <span
+              :class="connected ? 'bg-green-500' : 'bg-red-500'"
+              class="relative inline-flex rounded-full h-3 w-3"
+            ></span>
+          </span>
+          <span>{{ connected ? 'Online' : 'Offline' }}</span>
+        </div>
+      </header>
+
+      <!-- Chat Area -->
+      <div
+        ref="chatContainer"
+        class="flex-1 overflow-y-auto p-4 space-y-4 chat-scroll bg-gray-50"
+      >
+        <div
+          v-if="messages.length === 0"
+          class="text-center text-gray-400 mt-10"
+        >
+          <p>No messages yet. Say hello!</p>
+        </div>
+
+        <div
+          v-for="(msg, index) in messages"
+          :key="index"
+          class="flex flex-col"
+          :class="getMessageClass(msg)"
+        >
+          <!-- System Message -->
+          <div
+            v-if="msg.type === 'system'"
+            class="self-center bg-gray-200 text-gray-600 text-xs px-3 py-1 rounded-full mb-2"
+          >
+            {{ msg.text }}
+          </div>
+
+          <!-- User Message -->
+          <div
+            v-else
+            class="max-w-[80%] rounded-2xl px-4 py-2 shadow-sm text-sm break-words"
+            :class="isMyMessage(msg) ? 'bg-indigo-600 text-white rounded-br-none' : 'bg-white text-gray-800 rounded-bl-none border border-gray-200'"
+          >
+            <div
+              class="font-bold text-[10px] mb-1 opacity-75"
+              :class="isMyMessage(msg) ? 'text-indigo-200' : 'text-gray-500'"
+            >
+              {{ msg.username }}
+            </div>
+            {{ msg.text }}
+            <div class="text-[10px] mt-1 text-right opacity-70">
+              {{ formatTime(msg.timestamp) }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Connection Error Banner -->
+      <div
+        v-if="!connected"
+        class="bg-red-100 text-red-700 px-4 py-2 text-xs text-center border-t border-red-200"
+      >
+        Connection lost. Retrying...
+      </div>
+
+      <!-- Input Area -->
+      <div class="p-4 bg-white border-t border-gray-100 shrink-0">
+        <!-- Username setup (only shown if not set) -->
+        <div v-if="!usernameSet" class="flex gap-2">
+          <input
+            v-model="tempUsername"
+            @keyup.enter="setUsername"
+            type="text"
+            placeholder="Enter your username..."
+            class="flex-1 border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <button
+            @click="setUsername"
+            class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
+          >
+            Join
+          </button>
+        </div>
+
+        <!-- Message input -->
+        <div v-else class="flex gap-2">
+          <input
+            v-model="newMessage"
+            @keyup.enter="sendMessage"
+            ref="messageInput"
+            type="text"
+            placeholder="Type a message..."
+            class="flex-1 border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            :disabled="!connected"
+          />
+          <button
+            @click="sendMessage"
+            :disabled="!connected || !newMessage.trim()"
+            class="bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-400 text-white p-2 rounded-lg transition-colors w-10 flex items-center justify-center"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke-width="1.5"
+              stroke="currentColor"
+              class="w-5 h-5"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5"
+              />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const { createApp, ref, onMounted, nextTick, onUnmounted } = Vue;
+
+      createApp({
+        setup() {
+          const socket = ref(null);
+          const connected = ref(false);
+          const messages = ref([]);
+          const newMessage = ref("");
+          const chatContainer = ref(null);
+
+          // User identity
+          const username = ref("");
+          const tempUsername = ref("");
+          const usernameSet = ref(false);
+          const userId = ref(Math.random().toString(36).substr(2, 9)); // Simple random ID
+
+          const connectWebSocket = () => {
+            // Ensure we are connecting to localhost for the example
+            socket.value = new WebSocket("ws://192.168.0.59:8080");
+
+            socket.value.onopen = () => {
+              console.log("Connected to WebSocket");
+              connected.value = true;
+            };
+
+            socket.value.onmessage = (event) => {
+              const data = JSON.parse(event.data);
+              messages.value.push(data);
+              scrollToBottom();
+            };
+
+            socket.value.onclose = () => {
+              console.log("Disconnected");
+              connected.value = false;
+              // Try to reconnect after 3 seconds
+              setTimeout(connectWebSocket, 3000);
+            };
+
+            socket.value.onerror = (error) => {
+              console.error("WebSocket error:", error);
+              socket.value.close();
+            };
+          };
+
+          const setUsername = () => {
+            if (tempUsername.value.trim()) {
+              username.value = tempUsername.value.trim();
+              usernameSet.value = true;
+              connectWebSocket();
+            }
+          };
+
+          const sendMessage = () => {
+            if (
+              newMessage.value.trim() &&
+              socket.value &&
+              socket.value.readyState === WebSocket.OPEN
+            ) {
+              const payload = {
+                type: "chat",
+                text: newMessage.value,
+                username: username.value,
+                userId: userId.value,
+              };
+              socket.value.send(JSON.stringify(payload));
+              newMessage.value = "";
+            }
+          };
+
+          const scrollToBottom = () => {
+            nextTick(() => {
+              if (chatContainer.value) {
+                chatContainer.value.scrollTop =
+                  chatContainer.value.scrollHeight;
+              }
+            });
+          };
+
+          const isMyMessage = (msg) => {
+            return msg.userId === userId.value;
+          };
+
+          const getMessageClass = (msg) => {
+            if (msg.type === "system") return "text-center my-2";
+            return isMyMessage(msg) ? "items-end mb-2" : "items-start mb-2";
+          };
+
+          const formatTime = (timestamp) => {
+            return new Date(timestamp).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+          };
+
+          onUnmounted(() => {
+            if (socket.value) socket.value.close();
+          });
+
+          return {
+            messages,
+            newMessage,
+            connected,
+            sendMessage,
+            chatContainer,
+            usernameSet,
+            tempUsername,
+            setUsername,
+            isMyMessage,
+            getMessageClass,
+            formatTime,
+          };
+        },
+      }).mount("#app");
+    </script>
+  </body>
+</html>
